@@ -37,6 +37,27 @@ export function columns(site) {
     return ['title', 'kind', 'price', 'currency', ...Object.keys(sites[site].fields), 'location', 'condition', 'listed_at', 'url', 'note'];
 }
 
+export function filterRecords(site, records, query) {
+    const ids = query.has('ids') ? new Set(query.get('ids').split(',')) : null;
+    const kind = query.get('kind'), currency = query.get('currency');
+    const search = (query.get('q') || '').trim().toLocaleLowerCase();
+    const measure = site === 'estate' ? 'area' : 'year_made';
+    const min = query.get('min'), max = query.get('max');
+    const filtered = records.filter((row) =>
+        (!ids || ids.has(row.id)) && (!kind || row.kind === kind) && (!currency || row.currency === currency) &&
+        (!min || (row[measure] != null && row[measure] >= Number(min))) &&
+        (!max || (row[measure] != null && row[measure] <= Number(max))) &&
+        (query.get('photo') !== '1' || !!row.photo_url) &&
+        (!search || [row.title, row.location, row.model, row.condition].join(' ').toLocaleLowerCase().includes(search))
+    );
+    switch (query.get('sort')) {
+        case 'price': return filtered.sort((a, b) => a.currency.localeCompare(b.currency) || a.price - b.price);
+        case 'date': return filtered.sort((a, b) => String(b.listed_at || '').localeCompare(a.listed_at || ''));
+        case 'name': return filtered.sort((a, b) => a.title.localeCompare(b.title, 'uz'));
+        default: return filtered;
+    }
+}
+
 function fieldValue(raw, field) {
     const value = typeof raw === 'string' ? raw.trim() : raw;
     if (value === undefined || value === null || value === '') {

@@ -4,7 +4,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { sites, columns, validateRecord } from './public/schema.mjs';
+import { sites, columns, validateRecord, filterRecords } from './public/schema.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const host = process.env.ANALOG_HOST || '127.0.0.1';
@@ -19,6 +19,9 @@ await mkdir(dataPath, { recursive: true });
 const staticFiles = new Map([
     ['/site.css', ['site.css', 'text/css; charset=utf-8']],
     ['/site.mjs', ['site.mjs', 'text/javascript; charset=utf-8']],
+    ['/workspace.mjs', ['workspace.mjs', 'text/javascript; charset=utf-8']],
+    ['/estate.webp', ['estate.webp', 'image/webp']],
+    ['/vehicle.webp', ['vehicle.webp', 'image/webp']],
     ['/schema.mjs', ['schema.mjs', 'text/javascript; charset=utf-8']]
 ]);
 
@@ -110,6 +113,10 @@ function openSite(catalog, port) {
         ' photo_type TEXT, photo BLOB, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);'
     );
     const one = db.prepare('SELECT id, data, photo_type, created_at, updated_at FROM analogs WHERE id = ?');
+    db.exec('CREATE TABLE IF NOT EXISTS collections (id TEXT PRIMARY KEY, name TEXT NOT NULL, ids TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(name, ids))');
+    const addCollection = db.prepare('INSERT INTO collections (id,name,ids,created_at) VALUES (?,?,?,?) ON CONFLICT(name,ids) DO NOTHING');
+    const collectionById = db.prepare('SELECT * FROM collections WHERE id = ?');
+    const collectionList = db.prepare('SELECT * FROM collections ORDER BY created_at DESC, rowid DESC');
     const all = db.prepare('SELECT id, data, photo_type, created_at, updated_at FROM analogs ORDER BY created_at DESC, rowid DESC');
     const picture = db.prepare('SELECT photo_type, photo FROM analogs WHERE id = ?');
     const duplicate = db.prepare('SELECT id FROM analogs WHERE fingerprint = ?');
@@ -119,14 +126,14 @@ function openSite(catalog, port) {
     );
 
     function records(query) {
-        const ids = query.has('ids') ? new Set(query.get('ids').split(',')) : null;
-        const kind = query.get('kind');
-        const currency = query.get('currency');
-        const search = (query.get('q') || '').toLocaleLowerCase();
-        return all.all().map(summary).filter((row) =>
-            (!ids || ids.has(row.id)) && (!kind || row.kind === kind) && (!currency || row.currency === currency) &&
-            (!search || [row.title, row.location, row.model, row.condition].join(' ').toLocaleLowerCase().includes(search))
-        );
+        let rows = all.all().map(summary);
+        if (query.has('collection')) {
+            const group = collectionById.get(query.get('collection'));
+            if (!group) throw new RequestError(404, 'To‘plam topilmadi.');
+            const ids = new Set(JSON.parse(group.ids));
+            rows = rows.filter((row) => ids.has(row.id));
+        }
+        return filterRecords(catalog, rows, query);
     }
 
     async function handle(req, res) {
@@ -149,6 +156,9 @@ function openSite(catalog, port) {
             }
         }
         const item = /^\/api\/analogs\/([a-f0-9-]{36})(\/photo)?$/.exec(url.pathname);
+        if (method === 'GET' && url.pathname === '/api/collections') {
+            return reply(res, 200, collectionList.all().map((g) => ({ ...g, ids: JSON.parse(g.ids) })));
+        }
         if (method === 'GET' && url.pathname === '/api/analogs') {
             return reply(res, 200, { catalog, analogs: records(url.searchParams) });
         }
@@ -168,6 +178,19 @@ function openSite(catalog, port) {
                 throw new RequestError(403, 'Bu manbadan o‘zgartirishga ruxsat yo‘q.');
             }
             if (!/^application\/json(?:$|;)/i.test(req.headers['content-type'] || '')) throw new RequestError(415, 'JSON ma’lumot yuboring.');
+        }
+        if (method === 'POST' && url.pathname === '/api/collections') {
+            const input = await bodyOf(req);
+            const name = typeof input?.name === 'string' ? input.name.trim() : '';
+            if (!name || name.length > 120 || !Array.isArray(input.ids) || !input.ids.length || input.ids.length > 5000) {
+                throw new RequestError(422, 'To‘plam nomini kiriting va 1–5000 ta analog tanlang.');
+            }
+            const ids = [...new Set(input.ids)].sort();
+            if (ids.some((id) => typeof id !== 'string' || !one.get(id))) throw new RequestError(422, 'Analog katalogda topilmadi.');
+            const encoded = JSON.stringify(ids);
+            addCollection.run(randomUUID(), name, encoded, new Date().toISOString());
+            const group = db.prepare('SELECT * FROM collections WHERE name = ? AND ids = ?').get(name, encoded);
+            return reply(res, 201, { ...group, ids });
         }
         if (method === 'POST' && url.pathname === '/api/analogs') {
             const body = await bodyOf(req);
