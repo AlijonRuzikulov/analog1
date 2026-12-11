@@ -1,0 +1,9 @@
+{
+  "name": "analog-saytlar",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.mjs"
+  }
+}
